@@ -39,10 +39,11 @@ export default function Applications() {
   }
 
   function handleDownload(appId, type, fmt = 'pdf') {
+    const base = (client.defaults.baseURL || 'http://127.0.0.1:8000').replace(/\/$/, '')
     const url = type === 'cv'
       ? `/api/applications/${appId}/download-cv?fmt=${fmt}`
       : `/api/applications/${appId}/download-cover-letter`
-    window.open(`http://localhost:8000${url}`, '_blank')
+    window.open(`${base}${url}`, '_blank')
   }
 
   async function handleDelete(appId) {

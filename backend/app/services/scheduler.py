@@ -2,11 +2,10 @@
 BOB Background Scheduler — Phase 9
 Orchestrates autonomous job discovery, AI eligibility evaluation,
 document generation, and application dispatching at configurable intervals.
-Respects master pause switch and never applies to ineligible positions.
+Respects master pause switch, DB-persisted settings, and never applies to ineligible positions.
 """
-import logging
 import asyncio
-from datetime import datetime, timezone
+import logging
 from typing import Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -14,13 +13,12 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from backend.app.core.config import settings
 from backend.app.core.database import SessionLocal
-from backend.app.models.settings import SystemSetting
+from backend.app.models.application import Application
 from backend.app.models.profile import Profile
-from backend.app.models.vacancy import Vacancy, EligibilityDecision
-from backend.app.models.application import Application, ApplicationLog
+from backend.app.models.settings import SystemSetting
+from backend.app.models.vacancy import EligibilityDecision, Vacancy
+from backend.app.services.application_dispatcher import dispatch_application, get_persisted_setting
 from backend.app.services.discovery.pipeline import JobDiscoveryPipeline
-from backend.app.services.document_generator import generate_tailored_cv, generate_tailored_cover_letter
-from backend.app.services.gmail_service import send_application_email
 from backend.app.services.telegram_bot import send_telegram_notification
 
 logger = logging.getLogger("bob.scheduler")
@@ -31,10 +29,10 @@ async def run_autonomous_cycle():
     """
     Core autonomous loop executed on schedule:
     1. Check master pause state.
-    2. Discover vacancies across registered SA job source adapters.
+    2. Discover vacancies across registered live SA job source adapters.
     3. Evaluate eligibility for newly discovered vacancies.
-    4. If auto-apply is enabled, generate truthful documents and apply.
-    5. Send summary notification.
+    4. If auto_apply_enabled is True, generate truthful documents and dispatch eligible applications.
+    5. Send summary notification via Telegram.
     """
     db = SessionLocal()
     try:
@@ -47,11 +45,11 @@ async def run_autonomous_cycle():
         logger.info("[Scheduler] Starting scheduled autonomous job discovery cycle...")
 
         # 1. Run discovery pipeline
-        pipeline = JobDiscoveryPipeline(db)
-        discovery_result = await pipeline.run_discovery()
-        discovered_count = discovery_result.get("new_vacancies_found", 0)
+        pipeline = JobDiscoveryPipeline()
+        discovery_result = await pipeline.run(db)
+        discovered_count = discovery_result.get("new_vacancies_added", 0)
 
-        # 2. Find any pending eligible vacancies without applications
+        # 2. Evaluate auto-apply for ELIGIBLE vacancies
         profile = db.query(Profile).first()
         if not profile:
             logger.warning("[Scheduler] No profile configured. Skipping application generation.")
@@ -64,56 +62,47 @@ async def run_autonomous_cycle():
             .all()
         )
 
+        auto_apply = get_persisted_setting(db, "auto_apply_enabled", settings.AUTO_APPLY_ENABLED)
+        is_test = get_persisted_setting(db, "test_mode", settings.TEST_MODE)
         applied_count = 0
-        if settings.AUTO_APPLY_ENABLED:
+
+        if auto_apply:
             for vac in eligible_vacancies:
-                # Check if already applied
                 existing_app = db.query(Application).filter(Application.vacancy_id == vac.id).first()
-                if existing_app and existing_app.status in ["SUBMITTED", "SUBMITTED_TEST_MODE", "PENDING"]:
+                if existing_app and existing_app.status in [
+                    "SUBMITTED",
+                    "SENT",
+                    "SUBMITTED_TEST_MODE",
+                    "SENT_TEST_MODE",
+                    "REQUIRES_ATTENTION",
+                ]:
                     continue
 
                 try:
-                    # Generate tailored documents
-                    docx_path, pdf_path = generate_tailored_cv(profile, vac)
-                    cl_path = generate_tailored_cover_letter(profile, vac)
-
                     app_record = existing_app or Application(
                         vacancy_id=vac.id,
                         profile_id=profile.id,
                         status="PENDING",
-                        application_method=vac.application_method or "email",
-                        tailored_cv_path=pdf_path,
-                        cover_letter_path=cl_path,
-                        notes=f"Generated autonomously by BOB scheduler. CV: {docx_path}"
+                        application_method="email" if vac.application_email else "website",
+                        notes="Created autonomously by BOB scheduler.",
                     )
                     if not existing_app:
                         db.add(app_record)
-                    db.flush()
+                        db.flush()
 
-                    # Apply via Email if method is email
-                    if (vac.application_method or "email").lower() == "email" and vac.application_email:
-                        res = send_application_email(profile, vac, app_record)
-                        app_record.status = res.get("status", "SUBMITTED")
-                        app_record.submitted_at = datetime.now(timezone.utc)
-                        db.add(ApplicationLog(
-                            application_id=app_record.id,
-                            level="INFO",
-                            message=f"Autonomous application sent to {vac.application_email}: {res}"
-                        ))
+                    await dispatch_application(db, profile, vac, app_record)
+                    if app_record.status in ["SUBMITTED", "SUBMITTED_TEST_MODE"]:
                         applied_count += 1
-
-                    db.commit()
                 except Exception as ex:
                     logger.error(f"[Scheduler] Failed to process auto-application for vacancy {vac.id}: {ex}")
                     db.rollback()
 
-        # 3. Notification summary
         summary = (
             f"🔄 <b>BOB Scheduled Cycle Completed</b>\n"
             f"• New vacancies discovered: {discovered_count}\n"
             f"• Total eligible: {len(eligible_vacancies)}\n"
             f"• Applications processed: {applied_count}\n"
-            f"• Mode: {'Test Mode (Simulated)' if settings.TEST_MODE else 'Live'}"
+            f"• Mode: {'Test Mode (Simulated)' if is_test else 'Live'}"
         )
         logger.info(summary.replace("<b>", "").replace("</b>", ""))
         await send_telegram_notification(summary)
@@ -125,15 +114,8 @@ async def run_autonomous_cycle():
 
 
 def _scheduled_job_wrapper():
-    """Sync wrapper for APScheduler to run async cycle."""
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            asyncio.create_task(run_autonomous_cycle())
-        else:
-            loop.run_until_complete(run_autonomous_cycle())
-    except RuntimeError:
-        asyncio.run(run_autonomous_cycle())
+    """Sync wrapper for APScheduler background thread."""
+    asyncio.run(run_autonomous_cycle())
 
 
 def start_scheduler():
@@ -142,14 +124,19 @@ def start_scheduler():
     if _scheduler and _scheduler.running:
         return _scheduler
 
+    db = SessionLocal()
+    try:
+        interval_hours = max(1, get_persisted_setting(db, "job_search_interval_hours", settings.JOB_SEARCH_INTERVAL_HOURS))
+    finally:
+        db.close()
+
     _scheduler = BackgroundScheduler(timezone="UTC")
-    interval_hours = max(1, settings.JOB_SEARCH_INTERVAL_HOURS)
     _scheduler.add_job(
         _scheduled_job_wrapper,
         trigger=IntervalTrigger(hours=interval_hours),
         id="bob_job_discovery_cycle",
         replace_existing=True,
-        max_instances=1
+        max_instances=1,
     )
     _scheduler.start()
     logger.info(f"[Scheduler] Started APScheduler running every {interval_hours} hour(s).")

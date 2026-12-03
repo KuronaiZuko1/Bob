@@ -16,6 +16,7 @@ class SystemConfig(BaseModel):
     ollama_model: Optional[str]
     openai_configured: bool
     email_provider: str
+    email_default_cc: Optional[str] = ""
     gmail_configured: bool
     gmail_client_id: Optional[str]
     telegram_bot_configured: bool

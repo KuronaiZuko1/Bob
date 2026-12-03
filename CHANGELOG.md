@@ -4,6 +4,20 @@ All notable changes to the BOB autonomous agent project will be documented in th
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Production Hardening & Live Data Release] - 2026-12-03
+
+### Fixed & Improved
+- **Eliminated All Mock/Sample Vacancy Data**: Replaced all hardcoded `SAMPLE_*_DATA` fallback lists in `DPSAGovAdapter`, `SAEntryLevelAdapter`, and `CorporateRetailAdapter` with live South African web/RSS parsers (`backend/app/services/discovery/parsers.py`) fetching real vacancies from Careers24 (`JobPosting` JSON-LD) and YouthVillage RSS feeds.
+- **Test Database Isolation (`backend/tests/conftest.py`)**: Isolated pytest runs onto an ephemeral `test_bob.db` so running automated tests never pollutes the user's real `bob.db`.
+- **Scheduler Bug Fixes (`backend/app/services/scheduler.py`)**: Fixed `JobDiscoveryPipeline().run(db)` invocation, DB-persisted settings lookup (`auto_apply_enabled`, `test_mode`), and unified application dispatching via `backend/app/services/application_dispatcher.py`.
+- **Dynamic Truthful Document Generation (`backend/app/services/document_generator.py`)**: Removed hardcoded qualification/skill text and added XML/HTML escaping (`html.escape`) for ReportLab PDF rendering; CVs and cover letters pull 100% dynamically from verified profile records including references.
+- **Gmail OAuth 2.0 Callback & Live Email Lookup (`backend/app/main.py`, `backend/app/services/gmail_service.py`)**: Added `GET /auth/gmail/callback` matching `GMAIL_REDIRECT_URI`, live connected email address lookup via Gmail `users.getProfile`, default CC support, and loud failure when live mode is enabled without OAuth authorization.
+- **Playwright Website Applicator Verification (`backend/app/services/website_applicator.py`)**: Never falsely marks pages without forms or unconfirmed submissions as `SUBMITTED`; detects login/CAPTCHA walls and checks confirmation text after form submission.
+- **Telegram Bot Real-Time Listener & `/report` (`backend/app/services/telegram_bot.py`)**: Added `/report` command and live long-polling task for remote commands and encrypted vault uploads.
+- **Frontend Production Wiring**: Wired `EmailSettings.jsx` (Default CC & Test Mode), `Documents.jsx` (Verify/Unverify & Preview), `Applications.jsx` (dynamic API base URL), and `Stats` (`/api/stats` & `/api/stats/overview` without fake fallback logs).
+
+---
+
 ## [Phase 4: Job Discovery Engine & South African Adapters] - 2026-11-19
 
 ### Added

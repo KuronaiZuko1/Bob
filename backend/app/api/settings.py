@@ -56,6 +56,7 @@ def get_settings(db: Session = Depends(get_db)):
     tg_token = _get_setting_val(db, "telegram_bot_token", settings.TELEGRAM_BOT_TOKEN)
     tg_user_id = _get_setting_val(db, "telegram_allowed_user_id", settings.TELEGRAM_ALLOWED_USER_ID)
     openai_key = _get_setting_val(db, "openai_api_key", settings.OPENAI_API_KEY)
+    default_cc = _get_setting_val(db, "email_default_cc", "")
 
     return SystemConfig(
         app_name=settings.APP_NAME,
@@ -65,6 +66,7 @@ def get_settings(db: Session = Depends(get_db)):
         ollama_model=ollama_model,
         openai_configured=bool(openai_key),
         email_provider=settings.EMAIL_PROVIDER,
+        email_default_cc=default_cc,
         gmail_configured=bool(settings.GMAIL_CLIENT_ID and settings.GMAIL_CLIENT_SECRET),
         gmail_client_id=settings.GMAIL_CLIENT_ID,
         telegram_bot_configured=bool(tg_token),
@@ -216,9 +218,11 @@ async def test_telegram_connection(db: Session = Depends(get_db)):
 
 
 @router.get("/gmail/status")
-def get_gmail_status():
+def get_gmail_status(db: Session = Depends(get_db)):
     """Check Gmail OAuth connection status."""
-    return get_gmail_connection_status()
+    status = get_gmail_connection_status()
+    status["test_mode"] = _get_setting_val(db, "test_mode", settings.TEST_MODE)
+    return status
 
 
 @router.api_route("/gmail/auth-url", methods=["GET", "POST"])

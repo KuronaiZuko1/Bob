@@ -11,25 +11,41 @@ const CATEGORY_ICONS = {
   cv:                 '📋',
   cover_letter:       '✉️',
   proof_of_residence: '🏠',
+  drivers_licence:    '🚗',
   other:              '📎',
 }
 
-function DocumentCard({ doc, onDelete }) {
+function DocumentCard({ doc, onRefresh }) {
   const addToast = useContext(ToastContext)
+  const [verifying, setVerifying] = useState(false)
+
+  async function handleToggleVerify() {
+    setVerifying(true)
+    try {
+      const res = await client.post(`/api/documents/${doc.id}/verify`)
+      addToast(res.data?.is_verified ? 'Document marked as verified' : 'Document marked unverified', 'success')
+      onRefresh()
+    } catch (e) {
+      addToast(`Verify toggle failed: ${e.message}`, 'error')
+    } finally {
+      setVerifying(false)
+    }
+  }
 
   async function handleDelete() {
     if (!window.confirm(`Permanently delete "${doc.original_filename}"? This will securely wipe the encrypted file.`)) return
     try {
       await client.delete(`/api/documents/${doc.id}`)
       addToast('Document securely deleted', 'success')
-      onDelete()
+      onRefresh()
     } catch (e) {
       addToast(`Delete failed: ${e.message}`, 'error')
     }
   }
 
   function handlePreview() {
-    window.open(`http://localhost:8000/api/documents/${doc.id}/preview`, '_blank')
+    const base = (client.defaults.baseURL || 'http://127.0.0.1:8000').replace(/\/$/, '')
+    window.open(`${base}/api/documents/${doc.id}/preview`, '_blank')
   }
 
   return (
@@ -44,10 +60,15 @@ function DocumentCard({ doc, onDelete }) {
         </div>
         <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 2 }}>
           Uploaded {doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString('en-ZA') : '—'}
-          {doc.is_verified && <span style={{ color: 'var(--success)', marginLeft: 8 }}>✓ Verified</span>}
+          {doc.is_verified
+            ? <span style={{ color: 'var(--success)', marginLeft: 8 }}>✓ Verified</span>
+            : <span style={{ color: 'var(--warning)', marginLeft: 8 }}>Pending verification</span>}
         </div>
       </div>
       <div style={{ display: 'flex', gap: 8 }}>
+        <button className="btn btn-secondary btn-sm" onClick={handleToggleVerify} disabled={verifying}>
+          {doc.is_verified ? 'Unverify' : '✓ Verify'}
+        </button>
         <button className="btn btn-secondary btn-sm" onClick={handlePreview}>
           Preview / Download
         </button>
@@ -112,6 +133,7 @@ export default function Documents() {
             <option value="transcript">Academic Transcript</option>
             <option value="cv">Master CV</option>
             <option value="proof_of_residence">Proof of Residence</option>
+            <option value="drivers_licence">Driver's Licence</option>
             <option value="other">Other Supporting Document</option>
           </select>
           <input ref={fileRef} type="file" accept=".pdf,.docx,.jpg,.jpeg,.png" multiple style={{ display: 'none' }} onChange={handleUpload} />
@@ -137,7 +159,7 @@ export default function Documents() {
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
         {documents.map((doc) => (
-          <DocumentCard key={doc.id} doc={doc} onDelete={refetch} />
+          <DocumentCard key={doc.id} doc={doc} onRefresh={refetch} />
         ))}
       </div>
     </div>

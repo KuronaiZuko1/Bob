@@ -1,5 +1,6 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from contextlib import asynccontextmanager
 from pathlib import Path
 import os
@@ -178,6 +179,37 @@ def seed_sample_data(db):
 Base.metadata.create_all(bind=engine)
 
 
+def _sync_persisted_settings(db):
+    """Load persisted database SystemSetting overrides into runtime settings."""
+    from backend.app.models.settings import SystemSetting
+
+    for row in db.query(SystemSetting).all():
+        if row.key == "test_mode":
+            settings.TEST_MODE = row.value.lower() in ("true", "1", "yes")
+        elif row.key == "auto_apply_enabled":
+            settings.AUTO_APPLY_ENABLED = row.value.lower() in ("true", "1", "yes")
+        elif row.key == "job_search_interval_hours":
+            try:
+                settings.JOB_SEARCH_INTERVAL_HOURS = int(row.value)
+            except ValueError:
+                pass
+        elif row.key == "ai_provider" and row.value:
+            settings.AI_PROVIDER = row.value
+        elif row.key == "ollama_base_url" and row.value:
+            settings.OLLAMA_BASE_URL = row.value
+        elif row.key == "ollama_model" and row.value:
+            settings.OLLAMA_MODEL = row.value
+        elif row.key == "openai_api_key" and row.value:
+            settings.OPENAI_API_KEY = row.value
+        elif row.key == "telegram_bot_token" and row.value:
+            settings.TELEGRAM_BOT_TOKEN = row.value
+        elif row.key == "telegram_allowed_user_id" and row.value:
+            try:
+                settings.TELEGRAM_ALLOWED_USER_ID = int(row.value)
+            except ValueError:
+                pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: ensure tables exist
@@ -187,20 +219,27 @@ async def lifespan(app: FastAPI):
     storage_dir = Path(settings.DOCUMENT_STORAGE_PATH)
     storage_dir.mkdir(parents=True, exist_ok=True)
 
-    # Initialize profile if needed
+    # Initialize profile and load persisted settings
     db = SessionLocal()
     try:
         get_or_create_initial_profile(db)
+        _sync_persisted_settings(db)
     finally:
         db.close()
 
-    # Start background scheduler
+    # Start background scheduler and Telegram listener (skip during pytest runs)
     from backend.app.services.scheduler import start_scheduler, shutdown_scheduler
-    start_scheduler()
+    from backend.app.services.telegram_bot import start_telegram_polling, stop_telegram_polling
+
+    is_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    if not is_pytest:
+        start_scheduler()
+        start_telegram_polling()
 
     yield
 
     # Graceful shutdown of background workers
+    stop_telegram_polling()
     shutdown_scheduler()
 
 
@@ -228,6 +267,39 @@ app.include_router(applications_router, prefix="/api")
 app.include_router(documents_router, prefix="/api")
 app.include_router(stats_router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
+
+
+@app.get("/auth/gmail/callback", response_class=HTMLResponse)
+def gmail_oauth_browser_callback(code: str = Query(None), error: str = Query(None)):
+    """Browser OAuth 2.0 redirect callback matching GMAIL_REDIRECT_URI."""
+    if error:
+        return HTMLResponse(
+            f"<html><body style='font-family:sans-serif;background:#0d1117;color:#f85149;padding:40px;'>"
+            f"<h2>Gmail Authorization Cancelled or Failed</h2><p>{error}</p>"
+            f"<p>You may close this tab and return to BOB.</p></body></html>",
+            status_code=400,
+        )
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing authorization code")
+
+    from backend.app.services.gmail_service import handle_oauth_callback
+
+    try:
+        res = handle_oauth_callback(code)
+        email = res.get("email") or "your Gmail account"
+        return HTMLResponse(
+            f"<html><body style='font-family:sans-serif;background:#0d1117;color:#3fb950;padding:40px;'>"
+            f"<h2>✓ Gmail Connected to BOB</h2>"
+            f"<p>Successfully authorized <b>{email}</b>.</p>"
+            f"<p style='color:#8b949e'>You can now close this browser tab and click <b>Check Status</b> in BOB.</p>"
+            f"</body></html>"
+        )
+    except Exception as e:
+        return HTMLResponse(
+            f"<html><body style='font-family:sans-serif;background:#0d1117;color:#f85149;padding:40px;'>"
+            f"<h2>Gmail OAuth Exchange Failed</h2><p>{str(e)}</p></body></html>",
+            status_code=400,
+        )
 
 
 @app.get("/")

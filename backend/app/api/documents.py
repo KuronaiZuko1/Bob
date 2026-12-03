@@ -135,7 +135,7 @@ def preview_document(document_id: int, db: Session = Depends(get_db)):
     )
 
 
-@router.post("/{document_id}/verify", response_model=DocumentOut)
+@router.api_route("/{document_id}/verify", methods=["POST", "PATCH"], response_model=DocumentOut)
 def verify_document(document_id: int, db: Session = Depends(get_db)):
     """Toggle verified status of a document."""
     doc = db.query(Document).filter(Document.id == document_id).first()
